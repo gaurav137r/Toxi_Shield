@@ -1,0 +1,261 @@
+from html import escape
+from io import BytesIO
+from typing import Any
+
+from PIL import Image as PILImage, ImageOps
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_LEFT
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.platypus import (
+    Image,
+    KeepTogether,
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+    Table,
+    TableStyle,
+)
+
+
+INK = colors.HexColor("#18212f")
+TEAL = colors.HexColor("#0e8b83")
+MUTED = colors.HexColor("#687386")
+PALE = colors.HexColor("#eef5f4")
+
+
+def create_pdf(report: dict[str, Any], evidence_items: list[dict[str, Any]]) -> bytes:
+    output = BytesIO()
+    document = SimpleDocTemplate(
+        output,
+        pagesize=A4,
+        rightMargin=17 * mm,
+        leftMargin=17 * mm,
+        topMargin=17 * mm,
+        bottomMargin=17 * mm,
+        title=f"ToxiShield investigation {report['incident']['id']}",
+        author="ToxiShield",
+    )
+    base_styles = getSampleStyleSheet()
+    title = ParagraphStyle(
+        "ToxiTitle", parent=base_styles["Title"], textColor=INK, alignment=TA_LEFT,
+        fontSize=22, leading=27, spaceAfter=6,
+    )
+    section = ParagraphStyle(
+        "ToxiSection", parent=base_styles["Heading2"], textColor=TEAL,
+        fontSize=12, leading=15, spaceBefore=10, spaceAfter=5,
+    )
+    body = ParagraphStyle(
+        "ToxiBody", parent=base_styles["BodyText"], textColor=INK,
+        fontSize=8.5, leading=12, spaceAfter=3,
+    )
+    small = ParagraphStyle(
+        "ToxiSmall", parent=body, textColor=MUTED, fontSize=7.5, leading=10,
+    )
+    story: list[Any] = [
+        Paragraph("TOXISHIELD <font color='#0e8b83'>/</font> Investigation report", title),
+        Paragraph("Decision-support only · Not a medical diagnosis or clearance", small),
+        Spacer(1, 7 * mm),
+    ]
+
+    incident = report["incident"]
+    _section(story, section, "A. Incident identification")
+    _table(story, [
+        ["Incident ID", incident.get("id", "Not available")],
+        ["Created (UTC)", incident.get("created_at", "Not available")],
+        ["Severity", report.get("triage", {}).get("level", "Not assessed")],
+        ["Triage rationale", report.get("triage", {}).get("rationale", "Not available")],
+    ], body)
+
+    _section(story, section, "B. Reported context and evidence")
+    context = report.get("reported_context", {})
+    _table(story, [
+        ["Exposure route", context.get("exposure_route", "Not provided")],
+        ["Duration / approximate time", context.get("exposure_duration", "Not provided")],
+        ["Location", context.get("location", "Not provided")],
+        ["Symptoms", context.get("symptoms", "Not provided")],
+        ["Additional information", context.get("additional_information", "Not provided")],
+    ], body)
+    for item in report.get("evidence", []):
+        story.append(Paragraph(
+            f"<b>{escape(item.get('role', 'Evidence'))}</b>: {escape(item.get('filename', ''))} · "
+            f"SHA-256 <font name='Courier'>{escape(item.get('sha256', ''))}</font>",
+            small,
+        ))
+    for item in evidence_items:
+        image_bytes = _as_jpeg(item["data"])
+        image = Image(BytesIO(image_bytes), width=65 * mm, height=48 * mm, kind="proportional")
+        image.hAlign = "LEFT"
+        story.extend([image, Spacer(1, 2 * mm)])
+
+    _section(story, section, "C. Image and label observations")
+    vision = report.get("image_analysis", {})
+    if vision.get("status") == "complete":
+        for observation in vision.get("observations", []):
+            if not isinstance(observation, dict):
+                continue
+            role = observation.get("image_role", "Image")
+            image_type = observation.get("image_type", "Uncertain")
+            story.append(Paragraph(
+                f"<b>{escape(str(role))}</b> · {escape(str(image_type))}", body,
+            ))
+            for field, label in (
+                ("visible_details", "Visible details"),
+                ("legible_text", "Text read from image"),
+            ):
+                if observation.get(field):
+                    story.append(Paragraph(
+                        f"{label}: {escape(str(observation[field]))}", small,
+                    ))
+        for uncertainty in vision.get("uncertainties", []):
+            story.append(Paragraph(f"Uncertainty: {escape(str(uncertainty))}", small))
+    else:
+        story.append(Paragraph(
+            f"Image analysis: {escape(vision.get('status', 'not available'))}. "
+            "No chemical identity is inferred from an ambiguous image.", body,
+        ))
+    label_reading = report.get("label_text_reading", {})
+    story.append(Paragraph(
+        f"Label text reading status: {escape(label_reading.get('status', 'not available'))}",
+        body,
+    ))
+    if label_reading.get("text"):
+        story.append(Paragraph(
+            f"Text read by Gemini (verify on the original label): {escape(label_reading['text'])}",
+            small,
+        ))
+
+    _section(story, section, "D. Suspected chemicals and reference properties")
+    chemicals = report.get("suspected_chemicals", [])
+    if chemicals:
+        for item in chemicals:
+            rows = [
+                ["Label candidate", item.get("query", "Not provided")],
+                ["Lookup status", item.get("status", "Not available")],
+                ["Name / CAS", f"{item.get('name', 'Not established')} / {item.get('cas_number', 'Not provided')}"],
+                ["Family / classification code", f"{item.get('chemical_family', 'Not established')} / {item.get('family_classification_code', 'Not established')}"],
+                ["Formula / molecular weight", f"{item.get('molecular_formula', 'Not provided')} / {item.get('molecular_weight', 'Not provided')}"],
+                ["Physical properties", item.get("physical_properties", "Not retrieved")],
+                ["Toxicology / mechanism", f"{item.get('toxicology', 'Not retrieved')} / {item.get('mechanism', 'Not retrieved')}"],
+                ["Exposure routes / target organs", f"{item.get('exposure_routes', 'Not retrieved')} / {item.get('target_organs', 'Not retrieved')}"],
+                ["Acute / chronic effects", item.get("acute_chronic_effects", "Not retrieved")],
+                ["Exposure limits / incompatibilities", f"{item.get('exposure_limits', 'Not retrieved')} / {item.get('incompatibilities', 'Not retrieved')}"],
+            ]
+            story.append(KeepTogether([_make_table(rows, body), Spacer(1, 3 * mm)]))
+    else:
+        story.append(Paragraph("No label ingredient candidates were available for PubChem lookup.", body))
+
+    _section(story, section, "E. Historical incident search")
+    results = report.get("historical_incidents", {}).get("results", [])
+    if results:
+        for item in results:
+            story.append(Paragraph(
+                f"<b>{escape(item.get('title') or 'Search result')}</b> "
+                f"({escape(item.get('published_date') or 'Date not provided')})<br/>"
+                f"{escape(item.get('excerpt') or '')}<br/>"
+                f"<link href='{escape(item.get('url') or '', quote=True)}' color='#0e8b83'>"
+                f"{escape(item.get('url') or '')}</link>",
+                body,
+            ))
+    else:
+        story.append(Paragraph("No historical search results are available.", body))
+
+    _section(story, section, "F. Similarity and evidence support")
+    for label, value in report.get("similarity", {}).items():
+        story.append(Paragraph(f"<b>{escape(label.replace('_', ' ').title())}:</b> {escape(str(value))}", body))
+
+    _section(story, section, "G. Triage and interim precautions")
+    story.append(Paragraph(escape(report.get("triage", {}).get("action", "")), body))
+    story.append(Paragraph(escape(report.get("triage", {}).get("disclaimer", "")), small))
+    for item in report.get("first_aid", []):
+        story.append(Paragraph(f"• {escape(item)}", body))
+    for item in report.get("recommended_professional_assessment", []):
+        story.append(Paragraph(f"Professional assessment: {escape(item)}", body))
+
+    _section(story, section, "H. Poison information and nearby facilities")
+    poison = report.get("poison_information", {})
+    story.append(Paragraph(
+        f"{escape(poison.get('status', 'Not configured'))}: {escape(poison.get('message', ''))}", body,
+    ))
+    facility_results = report.get("medical_facilities", {}).get("results", [])
+    if facility_results:
+        for place in facility_results:
+            story.append(Paragraph(
+                f"<b>{escape(place.get('name', 'Facility'))}</b> · {escape(place.get('address', ''))} · "
+                f"{escape(place.get('phone', ''))}<br/>{escape(place.get('verification', ''))}<br/>"
+                f"<link href='{escape(place.get('google_maps_uri', ''), quote=True)}' color='#0e8b83'>"
+                f"Open map listing</link>", body,
+            ))
+    else:
+        story.append(Paragraph(
+            escape(report.get("medical_facilities", {}).get(
+                "message", "No nearby facilities returned by the configured provider."
+            )),
+            body,
+        ))
+
+    _section(story, section, "I. Evidence limitations and integrity")
+    for limitation in report.get("evidence_limitations", []):
+        story.append(Paragraph(f"• {escape(limitation)}", body))
+    story.append(Paragraph(
+        f"Canonical report data SHA-256: <font name='Courier'>{escape(report.get('report_sha256', ''))}</font>",
+        small,
+    ))
+    story.append(Paragraph(
+        "The PDF SHA-256 is stored next to this PDF in the ToxiShield database and is shown in the app; "
+        "it is intentionally not embedded in the PDF itself.", small,
+    ))
+    story.append(Paragraph(
+        "Audit: report and original evidence stored together in the local SQLite database.",
+        small,
+    ))
+    if report.get("sources"):
+        _section(story, section, "J. Sources")
+        for source in report["sources"]:
+            url = source.get("url", "")
+            story.append(Paragraph(
+                f"{escape(source.get('title', 'Source'))}: "
+                f"<link href='{escape(url, quote=True)}' color='#0e8b83'>{escape(url)}</link>",
+                small,
+            ))
+
+    document.build(story)
+    return output.getvalue()
+
+
+def _section(story: list[Any], style: ParagraphStyle, text: str) -> None:
+    story.append(Paragraph(escape(text), style))
+
+
+def _table(story: list[Any], rows: list[list[str]], style: ParagraphStyle) -> None:
+    story.append(_make_table(rows, style))
+    story.append(Spacer(1, 2 * mm))
+
+
+def _make_table(rows: list[list[str]], style: ParagraphStyle) -> Table:
+    rendered = [
+        [Paragraph(f"<b>{escape(str(left))}</b>", style), Paragraph(escape(str(right)), style)]
+        for left, right in rows
+    ]
+    table = Table(rendered, colWidths=[47 * mm, 126 * mm], hAlign="LEFT")
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (0, -1), PALE),
+        ("TEXTCOLOR", (0, 0), (-1, -1), INK),
+        ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#d8e0e6")),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 6),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+    ]))
+    return table
+
+
+def _as_jpeg(data: bytes) -> bytes:
+    with PILImage.open(BytesIO(data)) as source:
+        image = ImageOps.exif_transpose(source).convert("RGB")
+        image.thumbnail((1400, 1400))
+        output = BytesIO()
+        image.save(output, format="JPEG", quality=82, optimize=True)
+        return output.getvalue()

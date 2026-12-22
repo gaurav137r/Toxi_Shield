@@ -1,0 +1,25 @@
+[server]
+port = 8501
+maxUploadSize = 10
+
+[theme]
+base = "light"
+primaryColor = "#0b716a"
+backgroundColor = "#f5f8f7"
+secondaryBackgroundColor = "#ffffff"
+textColor = "#1c302d"
+linkColor = "#086c64"
+font = "sans-serif"
+headingFont = "sans-serif"
+baseRadius = "large"
+buttonRadius = "medium"
+paddingTop = "1.5rem"
+paddingBottom = "2rem"
+
+[theme.dark]
+primaryColor = "#0b716a"
+backgroundColor = "#0e1918"
+secondaryBackgroundColor = "#152422"
+textColor = "#e6f2ef"
+linkColor = "#88d9cf"
+borderColor = "#2b403d"
